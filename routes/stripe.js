@@ -77,6 +77,28 @@ router.post('/create-checkout-session', auth, async (req, res) => {
   }
 });
 
+// Helper: extract current_period_end from a Subscription. Since API version
+// 2025-03-31.basil the field lives on subscription items; older event payloads
+// still carry it at the top level. Returns null when unavailable so a missing
+// date can't poison the rest of an update.
+function getSubscriptionPeriodEnd(sub) {
+  const item = sub.items && sub.items.data && sub.items.data[0];
+  const ts = (item && item.current_period_end) || sub.current_period_end;
+  return Number.isFinite(ts) ? new Date(ts * 1000) : null;
+}
+
+// Helper: extract the subscription ID from an Invoice. Since basil it lives at
+// invoice.parent.subscription_details.subscription; older payloads use
+// invoice.subscription. Value may be a string or an expanded Subscription.
+function getInvoiceSubscriptionId(invoice) {
+  const parent = invoice.parent;
+  const sub =
+    (parent && parent.subscription_details && parent.subscription_details.subscription) ||
+    invoice.subscription;
+  if (!sub) return null;
+  return typeof sub === 'string' ? sub : sub.id || null;
+}
+
 // @desc    Create Stripe Billing Portal session
 // @route   POST /api/stripe/create-portal-session
 // @access  Private
@@ -113,8 +135,9 @@ router.get('/subscription-status', auth, async (req, res) => {
     if (user.subscriptionId) {
       try {
         const sub = await getStripe().subscriptions.retrieve(user.subscriptionId);
+        const periodEnd = getSubscriptionPeriodEnd(sub);
         user.subscriptionStatus = sub.status;
-        user.currentPeriodEnd = new Date(sub.current_period_end * 1000);
+        if (periodEnd) user.currentPeriodEnd = periodEnd;
         user.subscriptionPlan = sub.status === 'active' || sub.status === 'trialing' ? 'pro' : 'free';
         await user.save();
       } catch (e) {
@@ -165,7 +188,8 @@ async function webhookHandler(req, res) {
           };
           if (subscriptionId) {
             const sub = await getStripe().subscriptions.retrieve(subscriptionId);
-            update.currentPeriodEnd = new Date(sub.current_period_end * 1000);
+            const periodEnd = getSubscriptionPeriodEnd(sub);
+            if (periodEnd) update.currentPeriodEnd = periodEnd;
             update.subscriptionStatus = sub.status;
           }
           await User.findByIdAndUpdate(userId, update);
@@ -175,16 +199,18 @@ async function webhookHandler(req, res) {
 
       case 'invoice.payment_succeeded': {
         const invoice = event.data.object;
-        const subscriptionId = invoice.subscription;
+        const subscriptionId = getInvoiceSubscriptionId(invoice);
         if (subscriptionId) {
           const sub = await getStripe().subscriptions.retrieve(subscriptionId);
           const userId = sub.metadata && sub.metadata.userId;
           if (userId) {
-            await User.findByIdAndUpdate(userId, {
+            const update = {
               subscriptionStatus: sub.status,
               subscriptionPlan: 'pro',
-              currentPeriodEnd: new Date(sub.current_period_end * 1000),
-            });
+            };
+            const periodEnd = getSubscriptionPeriodEnd(sub);
+            if (periodEnd) update.currentPeriodEnd = periodEnd;
+            await User.findByIdAndUpdate(userId, update);
           }
         }
         break;
@@ -192,7 +218,7 @@ async function webhookHandler(req, res) {
 
       case 'invoice.payment_failed': {
         const invoice = event.data.object;
-        const subscriptionId = invoice.subscription;
+        const subscriptionId = getInvoiceSubscriptionId(invoice);
         if (subscriptionId) {
           const sub = await getStripe().subscriptions.retrieve(subscriptionId);
           const userId = sub.metadata && sub.metadata.userId;
@@ -209,11 +235,13 @@ async function webhookHandler(req, res) {
         const sub = event.data.object;
         const userId = sub.metadata && sub.metadata.userId;
         if (userId) {
-          await User.findByIdAndUpdate(userId, {
+          const update = {
             subscriptionStatus: sub.status,
             subscriptionPlan: sub.status === 'active' || sub.status === 'trialing' ? 'pro' : 'free',
-            currentPeriodEnd: new Date(sub.current_period_end * 1000),
-          });
+          };
+          const periodEnd = getSubscriptionPeriodEnd(sub);
+          if (periodEnd) update.currentPeriodEnd = periodEnd;
+          await User.findByIdAndUpdate(userId, update);
         }
         break;
       }
