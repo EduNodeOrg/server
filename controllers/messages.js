@@ -1,11 +1,26 @@
 const Message = require('../models/Messages');
 const MessageNotif = require('../models/MessageNotif');
+const User = require('../models/User');
 const mg = require('../utils/mailgunClient');
 
+// Resolve the caller's email from the JWT user id (requires `auth` middleware).
+async function callerEmail(req) {
+  const userId = req.user && (req.user.id || req.user._id);
+  if (!userId) return null;
+  const user = await User.findById(userId).select('email');
+  return user ? user.email : null;
+}
+
+exports.callerEmail = callerEmail;
 
 exports.getMessages = async (req, res) => {
   try {
     const { sender, receiver } = req.query;
+    const email = await callerEmail(req);
+    if (!email) return res.status(401).json({ error: 'User not found' });
+    if (email !== sender && email !== receiver) {
+      return res.status(403).json({ error: 'Forbidden' });
+    }
     const messages = await Message.find({
       $or: [
         { senderEmail: sender, receiverEmail: receiver },
@@ -33,7 +48,10 @@ exports.getMessages = async (req, res) => {
 // Create a new message
 exports.createMessage = async (req, res) => {
   try {
-    const { senderEmail, receiverEmail, content,image  } = req.body;
+    // The sender is always the authenticated caller — never trust the body
+    const senderEmail = await callerEmail(req);
+    if (!senderEmail) return res.status(401).json({ error: 'User not found' });
+    const { receiverEmail, content,image  } = req.body;
 
     const newMessage = new Message({ senderEmail, receiverEmail, content,image  });
 

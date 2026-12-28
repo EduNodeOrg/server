@@ -14,6 +14,35 @@ const TwitterUser = require('../models/TwitterUser');
 dotenv.config({ path: './config/config.env' });
 const Notification = require("../models/Notification");
 const mg = require('../utils/mailgunClient');
+const requireAdmin = require('../middleware/requireAdmin');
+
+// Roles a non-admin user may assign to themselves (matches the preferences UI).
+const SELF_ASSIGNABLE_ROLES = ['Student', 'Learner', 'Teacher', 'University'];
+// Fields that must never be exposed in API responses.
+const PRIVATE_FIELDS = '-password -pkey -confirmationCode';
+
+async function getCaller(req) {
+  const userId = req.user && (req.user.id || req.user._id);
+  if (!userId) return null;
+  return User.findById(userId).select('email role');
+}
+
+const isAdminUser = (user) => user && String(user.role).toLowerCase() === 'admin';
+
+// Gate for routes that mutate a user identified by body.email: the caller must
+// be that user, unless they are an admin.
+async function selfOrAdmin(req, res, next) {
+  try {
+    const caller = await getCaller(req);
+    if (!caller) return res.status(401).json({ msg: 'Invalid token user' });
+    if (!isAdminUser(caller) && caller.email !== req.body.email) {
+      return res.status(403).json({ error: 'Forbidden' });
+    }
+    next();
+  } catch (err) {
+    res.status(500).json({ error: 'Server error' });
+  }
+}
 
 
 
@@ -98,7 +127,7 @@ router.post("/", async (req, res, next) => {
 // get users
 router.get('/user', (req, res) => {
   const email = req.query.email; // Access the email value from query parameters
-  User.findOne({ email })
+  User.findOne({ email }).select(PRIVATE_FIELDS)
     .then(users => res.json(users))
     .catch(err => res.status(400).json('Error: ' + err));
 });
@@ -107,7 +136,7 @@ router.get('/user', (req, res) => {
 router.get('/user/:email', async (req, res) => {
   try {
     const { email } = req.params;
-    const user = await User.findOne({ email });
+    const user = await User.findOne({ email }).select(PRIVATE_FIELDS);
 
     if (!user) {
       return res.status(404).json({ message: 'User not found' });
@@ -124,7 +153,7 @@ router.get('/user/:email', async (req, res) => {
 router.get('/userByid/:id', async (req, res) => {
   try {
     const { id } = req.params;
-    const user = await User.findById(id);
+    const user = await User.findById(id).select(PRIVATE_FIELDS);
 
     if (!user) {
       return res.status(404).json({ message: 'User not found' });
@@ -139,14 +168,14 @@ router.get('/userByid/:id', async (req, res) => {
 });
 // get users
 router.get("/googleusers", (req, res) => {
-  GoogleUser.findOne({ id: "_id" })
+  GoogleUser.findOne({ id: "_id" }).select(PRIVATE_FIELDS)
     .then(users => res.json(users))
     .catch(err => res.status(400).json("Error: " + err));
 });
 // get users
-router.get("/all", async (req, res) => {
+router.get("/all", auth, requireAdmin, async (req, res) => {
   try {
-      const users = await User.find();
+      const users = await User.find().select(PRIVATE_FIELDS);
       res.json(users);
   } catch (error) {
       console.error(error);
@@ -156,7 +185,7 @@ router.get("/all", async (req, res) => {
 
 // update user verification status
 
-router.put("/update", (req, res) => {
+router.put("/update", auth, selfOrAdmin, (req, res) => {
   const { email } = req.body;
   User.updateOne(
     { "email": email },
@@ -169,7 +198,7 @@ router.put("/update", (req, res) => {
 
 // put username
 
-router.put("/username", (req, res) => {
+router.put("/username", auth, selfOrAdmin, (req, res) => {
   const { email } = req.body;
   const { username } = req.body
 
@@ -186,7 +215,7 @@ router.put("/username", (req, res) => {
 
 // put user account
 
-router.put("/useraccount", (req, res) => {
+router.put("/useraccount", auth, selfOrAdmin, (req, res) => {
   const { email } = req.body;
   const { userName } = req.body;
   const { pkey } = req.body
@@ -213,7 +242,7 @@ router.put("/useraccount", (req, res) => {
 
 // put user course
 
-router.put("/courses", (req, res) => {
+router.put("/courses", auth, selfOrAdmin, (req, res) => {
   const { email } = req.body;
   const courseOneDone = true
 
@@ -251,7 +280,7 @@ router.get("/username", (req, res) => {
 
 // put google pkey
 
-router.put("/googlepk", async (req, res) => {
+router.put("/googlepk", auth, selfOrAdmin, async (req, res) => {
   const { email, pkey } = req.body;
 
   GoogleUser.updateOne({ "email": email }, { $set: { "pkey": pkey } })
@@ -451,7 +480,7 @@ router.put("/google", async (req, res) => {
 
 
 })
-router.post('/preferences', (req, res) => {
+router.post('/preferences', auth, selfOrAdmin, (req, res) => {
   const { email, preferences } = req.body;
 
   // Find the user by email and update their preferences
@@ -468,25 +497,33 @@ router.post('/preferences', (req, res) => {
       res.status(500).json({ message: 'Internal server error' });
     });
 });
-router.post('/role', (req, res) => {
+router.post('/role', auth, async (req, res) => {
   const { email, role } = req.body;
 
-  // Find the user by email and update their preferences
-  User.findOneAndUpdate({ email }, { role }, { new: true })
-    .then(user => {
-      if (!user) {
-        res.status(404).json({ message: 'User not found' });
-      } else {
-        res.json({ message: 'role updated successfully' });
+  try {
+    const caller = await getCaller(req);
+    if (!caller) return res.status(401).json({ msg: 'Invalid token user' });
+
+    if (!isAdminUser(caller)) {
+      // Non-admins may only set their own role, to a self-assignable value
+      if (caller.email !== email || !SELF_ASSIGNABLE_ROLES.includes(role)) {
+        return res.status(403).json({ error: 'Forbidden' });
       }
-    })
-    .catch(error => {
-      console.error(error);
-      res.status(500).json({ message: 'Internal server error' });
-    });
+    }
+
+    const user = await User.findOneAndUpdate({ email }, { role }, { new: true });
+    if (!user) {
+      res.status(404).json({ message: 'User not found' });
+    } else {
+      res.json({ message: 'role updated successfully' });
+    }
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ message: 'Internal server error' });
+  }
 });
 
-router.delete('/delete/:id', async (req, res) => {
+router.delete('/delete/:id', auth, requireAdmin, async (req, res) => {
   const { id } = req.params;
 
   try {
@@ -498,7 +535,7 @@ router.delete('/delete/:id', async (req, res) => {
   }
 });
 
-router.post('/skills', (req, res) => {
+router.post('/skills', auth, selfOrAdmin, (req, res) => {
   const { email, skills } = req.body;
 
   // Find the user by email and update their skills
@@ -517,7 +554,7 @@ router.post('/skills', (req, res) => {
 });
 
 
-router.post('/friend-request/:userId', async (req, res) => {
+router.post('/friend-request/:userId', auth, async (req, res) => {
   try {
     const { userId } = req.params;
     const { user } = req.body;
@@ -576,7 +613,7 @@ router.post('/friend-request/:userId', async (req, res) => {
 router.get('/friend-requests/:userId', async (req, res) => {
   try {
     const { userId } = req.params;
-    const user = await User.findById(userId).populate('friendRequests.user');
+    const user = await User.findById(userId).populate('friendRequests.user', PRIVATE_FIELDS);
 
     if (!user) {
       return res.status(404).json({ message: 'User not found.' });
@@ -593,7 +630,7 @@ router.get('/friend-requests/:userId', async (req, res) => {
 
 
 // Accept a friend request
-router.post('/accept-friend-request/:userId', async (req, res) => {
+router.post('/accept-friend-request/:userId', auth, async (req, res) => {
   try {
     const { userId } = req.params;
     const user = req.body.user;
@@ -641,7 +678,7 @@ router.post('/accept-friend-request/:userId', async (req, res) => {
 
 
 // Reject a friend request
-router.post('/reject-friend-request/:userId', async (req, res) => {
+router.post('/reject-friend-request/:userId', auth, async (req, res) => {
   try {
     const { userId } = req.params;
     const user = req.body.user;
@@ -674,7 +711,7 @@ router.post('/reject-friend-request/:userId', async (req, res) => {
 router.get('/friends/:email', async (req, res) => {
   try {
     const { email } = req.params;
-    const user = await User.findOne({ email }).populate('friends', '-friends');
+    const user = await User.findOne({ email }).populate('friends', `-friends ${PRIVATE_FIELDS}`);
     if (!user) {
       return res.status(404).json({ message: 'User not found' });
     }
@@ -687,7 +724,7 @@ router.get('/friends/:email', async (req, res) => {
 
 router.get('/rating', async (req, res) => {
   try {
-    const users = await User.find().sort({ rating: -1 });
+    const users = await User.find().select(PRIVATE_FIELDS).sort({ rating: -1 });
     res.json(users);
   } catch (error) {
     console.error('Error:', error);

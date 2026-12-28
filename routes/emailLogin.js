@@ -74,9 +74,10 @@ router.post('/', function (req, res) {
                 (err, token) => {
                   if (err) throw err;
                   // [SECURITY] Token payload logging removed
+                  const { password, pkey, ...safeUser } = user.toObject();
                   res.json({
                     token,
-                    user
+                    user: safeUser
                   });
                 }
               );
@@ -99,7 +100,7 @@ router.get('/user/:email', async (req, res) => {
     const { email } = req.params;
 
     // Find the user by email
-    const user = await User.findOne({ email });
+    const user = await User.findOne({ email }).select('-password -pkey');
 
     // Check if the user exists
     if (!user) {

@@ -1,12 +1,17 @@
 const express = require('express');
 const MessageNotif = require('../models/MessageNotif');
 const router = express.Router();
+const auth = require('../middleware/auth');
+const { callerEmail } = require('../controllers/messages');
 
-
+router.use(auth);
 
 router.post('/', async (req, res) => {
     try {
-        const { receiver,sender } = req.body;
+        const { receiver } = req.body;
+        // The sender is always the authenticated caller
+        const sender = await callerEmail(req);
+        if (!sender) return res.status(401).json({ error: 'User not found' });
     const newNotification = new MessageNotif({
         message:  `You have a new Message from ${sender} `,
         time: new Date(),
@@ -26,14 +31,17 @@ router.post('/', async (req, res) => {
 router.get("/:receiver", async (req, res) => {
     try {
       const receiver = req.params.receiver;
-      const notifications = await messageNotifications.find({ receiver });
+      const email = await callerEmail(req);
+      if (!email) return res.status(401).json({ error: 'User not found' });
+      if (email !== receiver) {
+        return res.status(403).json({ error: 'Forbidden' });
+      }
+      const notifications = await MessageNotif.find({ receiver });
       res.json(notifications);
     } catch (error) {
       res.status(500).json({ error: "Internal Server Error" });
     }
   });
-
-
 
 
 
