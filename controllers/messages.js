@@ -1,13 +1,13 @@
 const Message = require('../models/Messages');
 const MessageNotif = require('../models/MessageNotif');
-const User = require('../models/User');
+const findUserById = require('../utils/findUserById');
 const mg = require('../utils/mailgunClient');
 
 // Resolve the caller's email from the JWT user id (requires `auth` middleware).
 async function callerEmail(req) {
   const userId = req.user && (req.user.id || req.user._id);
   if (!userId) return null;
-  const user = await User.findById(userId).select('email');
+  const user = await findUserById(userId);
   return user ? user.email : null;
 }
 

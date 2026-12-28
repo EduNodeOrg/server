@@ -9,6 +9,7 @@ const cors = require('cors');
 //sgMail.setApiKey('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');
 const mg = require('../utils/mailgunClient');
 const session = require('express-session');
+const auth = require('../middleware/auth');
 
 // Removed CORS setup from this file. It will be handled in server.js
 
@@ -95,12 +96,12 @@ router.post('/', function (req, res) {
 })
 
 
-router.get('/user/:email', async (req, res) => {
+router.get('/user/:email', auth, async (req, res) => {
   try {
     const { email } = req.params;
 
     // Find the user by email
-    const user = await User.findOne({ email }).select('-password -pkey');
+    const user = await User.findOne({ email }).select('-password -pkey -confirmationCode');
 
     // Check if the user exists
     if (!user) {

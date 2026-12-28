@@ -1,11 +1,11 @@
-const User = require('../models/User');
+const findUserById = require('../utils/findUserById');
 
 // Requires the `auth` middleware to have run first (sets req.user from JWT).
 // The JWT payload only carries the user id, so the role is looked up in the DB.
 async function requireAdmin(req, res, next) {
   try {
     const userId = req.user && (req.user.id || req.user._id);
-    const user = userId && (await User.findById(userId).select('role'));
+    const user = await findUserById(userId);
     if (!user || String(user.role).toLowerCase() !== 'admin') {
       return res.status(403).json({ error: 'Admin access required' });
     }

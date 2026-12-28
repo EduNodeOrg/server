@@ -23,12 +23,7 @@ router.get('/count', async (req, res) => {
       return res.status(403).json({ error: 'Forbidden' });
     }
 
-    let query = {
-      $or: [
-        { senderEmail: receiver, receiverEmail: sender },
-        { senderEmail: receiver, receiverEmail: sender },
-      ],
-    };
+    let query = { senderEmail: receiver, receiverEmail: sender };
 
     // If the 'afterReset' query parameter is present and truthy, only consider messages sent after the reset
     if (req.query.afterReset) {
@@ -87,12 +82,7 @@ router.put('/reset', async (req, res) => {
 
     // Update the message count to 0 for the specified users
     await Message.updateMany(
-      {
-        $or: [
-          { senderEmail: receiver, receiverEmail: sender },
-          { senderEmail: receiver, receiverEmail: sender },
-        ],
-      },
+      { senderEmail: receiver, receiverEmail: sender },
       { $set: { messageCount: 0 } }
     );
 
